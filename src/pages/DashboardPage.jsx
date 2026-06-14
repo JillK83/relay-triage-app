@@ -1,5 +1,14 @@
 import { useState, useEffect } from 'react'
 
+// Backward-compat helper: normalize a history item to the multi-tag schema
+function normalizeItem(item) {
+  return {
+    ...item,
+    primary_category: item.primary_category || item.category || 'Unknown',
+    secondary_categories: Array.isArray(item.secondary_categories) ? item.secondary_categories : [],
+  }
+}
+
 function DashboardPage() {
   const [stats, setStats] = useState({
     total: 0,
@@ -15,37 +24,61 @@ function DashboardPage() {
   }, [])
 
   const loadDashboardData = () => {
-    const history = JSON.parse(localStorage.getItem('triageHistory') || '[]')
+    const raw = JSON.parse(localStorage.getItem('triageHistory') || '[]')
+    const history = raw.map(normalizeItem)
     const today = new Date().toDateString()
-    const todayMessages = history.filter(item => 
+    const todayMessages = history.filter(item =>
       new Date(item.timestamp).toDateString() === today
     )
 
-    // Calculate stats
-    const highUrgency = history.filter(h => h.urgency === 'High').length
+    // Operational slice: excludes Spam so charts reflect genuine support volume only.
+    // Total message counts (stats cards) remain inclusive of everything received.
+    const operationalHistory = history.filter(item => item.primary_category !== 'Spam')
+
+    // Calculate stats (full history — spam messages were still received)
+    const highUrgency = operationalHistory.filter(h => h.urgency === 'High').length
     const totalDays = history.length > 0 ? 7 : 1
-    
+
     setStats({
       total: history.length,
       today: todayMessages.length,
-      highUrgencyPercent: history.length > 0 ? Math.round((highUrgency / history.length) * 100) : 0,
-      avgPerDay: Math.round(history.length / totalDays)
+      highUrgencyPercent: operationalHistory.length > 0
+        ? Math.round((highUrgency / operationalHistory.length) * 100)
+        : 0,
+      avgPerDay: Math.round(history.length / totalDays),
+      spamCount: history.filter(item => item.primary_category === 'Spam').length
     })
 
-    // Category distribution
+    // Category distribution — count ALL tags from the operational slice only.
+    // Spam messages are excluded so junk volume doesn't skew support category metrics.
     const categories = {}
-    history.forEach(item => {
-      categories[item.category] = (categories[item.category] || 0) + 1
+    operationalHistory.forEach(item => {
+      // Count primary
+      categories[item.primary_category] = (categories[item.primary_category] || 0) + 1
+      // Count each secondary
+      item.secondary_categories.forEach(cat => {
+        categories[cat] = (categories[cat] || 0) + 1
+      })
     })
-    setCategoryData(Object.entries(categories).map(([name, count]) => ({ name, count })))
 
-    // Urgency breakdown
+    // Sort by count descending
+    const categoryEntries = Object.entries(categories)
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count)
+
+    setCategoryData(categoryEntries)
+
+    // Urgency breakdown — operational slice only
     const urgency = { High: 0, Medium: 0, Low: 0 }
-    history.forEach(item => {
-      urgency[item.urgency] = (urgency[item.urgency] || 0) + 1
+    operationalHistory.forEach(item => {
+      const key = item.urgency
+      if (key in urgency) urgency[key] += 1
     })
     setUrgencyData(urgency)
   }
+
+  // Total tag appearances (can exceed message count due to multi-tagging)
+  const totalTagCount = categoryData.reduce((sum, cat) => sum + cat.count, 0)
 
   return (
     <div className="min-h-screen bg-gray-50 py-8">
@@ -78,13 +111,17 @@ function DashboardPage() {
         <div className="grid grid-cols-2 gap-6">
           {/* Category Distribution */}
           <div className="bg-white rounded-lg shadow p-6">
-            <h2 className="text-xl font-bold text-gray-900 mb-4">Category Distribution</h2>
+            <h2 className="text-xl font-bold text-gray-900 mb-1">Category Distribution</h2>
+            <p className="text-xs text-gray-400 mb-4">
+              Counts all intents detected per message (primary + secondary).
+              Total intent appearances may exceed message count for multi-intent messages.
+            </p>
             {categoryData.length === 0 ? (
               <div className="text-center text-gray-500 py-8">No data yet</div>
             ) : (
               <div className="space-y-3">
                 {categoryData.map((cat) => {
-                  const percentage = stats.total > 0 ? (cat.count / stats.total) * 100 : 0
+                  const percentage = totalTagCount > 0 ? (cat.count / totalTagCount) * 100 : 0
                   return (
                     <div key={cat.name}>
                       <div className="flex justify-between text-sm mb-1">
@@ -92,8 +129,8 @@ function DashboardPage() {
                         <span className="text-gray-600">{cat.count} ({percentage.toFixed(0)}%)</span>
                       </div>
                       <div className="w-full bg-gray-200 rounded-full h-2">
-                        <div 
-                          className="bg-blue-500 h-2 rounded-full"
+                        <div
+                          className="bg-blue-500 h-2 rounded-full transition-all"
                           style={{ width: `${percentage}%` }}
                         />
                       </div>
@@ -142,13 +179,19 @@ function DashboardPage() {
           <h2 className="text-lg font-bold text-blue-900 mb-2">💡 Insights</h2>
           <div className="space-y-2 text-sm text-blue-800">
             {stats.highUrgencyPercent > 30 && (
-              <p>⚠️ High urgency messages represent {stats.highUrgencyPercent}% of total volume - consider additional support resources</p>
+              <p>⚠️ High urgency messages represent {stats.highUrgencyPercent}% of total volume — consider additional support resources</p>
             )}
             {stats.today > 10 && (
               <p>📈 High activity today with {stats.today} messages analyzed</p>
             )}
             {stats.total === 0 && (
               <p>👋 Start by analyzing some messages to see insights here</p>
+            )}
+            {stats.total > 0 && totalTagCount > stats.total && (
+              <p>🏷️ {totalTagCount - stats.total} message(s) contained multiple detected intents — multi-tag routing active</p>
+            )}
+            {stats.spamCount > 0 && (
+              <p>🚫 {stats.spamCount} spam or unsolicited message(s) detected and filtered from support pipeline charts</p>
             )}
           </div>
         </div>

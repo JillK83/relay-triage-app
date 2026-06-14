@@ -2,7 +2,28 @@ import { useState, useEffect } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { categorizeMessage } from '../utils/llmHelper'
 import { calculateUrgency } from '../utils/urgencyScorer'
-import { getRecommendedAction } from '../utils/templates'
+import { getRecommendedActionsForTags } from '../utils/templates'
+
+// Category badge color map
+const categoryColors = {
+  "Billing Issue":     "bg-amber-100 text-amber-800 border border-amber-300",
+  "Technical Problem": "bg-red-100 text-red-800 border border-red-300",
+  "Feature Request":   "bg-purple-100 text-purple-800 border border-purple-300",
+  "General Inquiry":   "bg-blue-100 text-blue-800 border border-blue-300",
+  "Spam":              "bg-slate-100 text-slate-500 border border-slate-300",
+  "Unknown":           "bg-gray-100 text-gray-700 border border-gray-300",
+}
+
+function CategoryBadge({ category, isPrimary = false }) {
+  const colors = categoryColors[category] || categoryColors["Unknown"]
+  return (
+    <span className={`inline-flex items-center gap-1 text-xs px-3 py-1 rounded-full font-semibold ${colors}`}>
+      {isPrimary && <span className="text-xs font-bold opacity-60">PRIMARY</span>}
+      {!isPrimary && <span className="text-xs opacity-50">+</span>}
+      {category}
+    </span>
+  )
+}
 
 function AnalyzePage() {
   const [message, setMessage] = useState('')
@@ -26,20 +47,24 @@ function AnalyzePage() {
 
     setIsLoading(true)
     setResults(null)
-    
+
     try {
-      // Run categorization (LLM call)
-      const { category, reasoning } = await categorizeMessage(message)
-      
-      // Calculate urgency (rule-based)
-      const urgency = calculateUrgency(message)
-      
-      // Get recommended action (template-based)
-      const recommendedAction = getRecommendedAction(category)
-      
+      // Run categorization (LLM call) — returns multi-tag schema
+      const { primary_category, secondary_categories, reasoning, llmUrgency } = await categorizeMessage(message)
+
+      // Urgency: prefer the LLM's own urgency (already scoped to primary_category by the prompt),
+      // fall back to rule-based scorer only if the LLM didn't provide one.
+      const urgency = llmUrgency || calculateUrgency(message)
+
+      // Get recommended actions for all detected intents
+      const recommendedAction = getRecommendedActionsForTags(primary_category, secondary_categories)
+
       const analysisResult = {
         message,
-        category,
+        primary_category,
+        secondary_categories: secondary_categories || [],
+        // Keep legacy `category` field for backward compat with existing localStorage data
+        category: primary_category,
         urgency,
         recommendedAction,
         reasoning,
@@ -65,6 +90,15 @@ function AnalyzePage() {
     setResults(null)
   }
 
+  const handleCopyResults = () => {
+    const secondaryLine = results.secondary_categories?.length > 0
+      ? `Secondary: ${results.secondary_categories.join(', ')}\n`
+      : ''
+    const text = `Primary Category: ${results.primary_category}\n${secondaryLine}Urgency: ${results.urgency}\nRecommendation: ${results.recommendedAction}\n\nReasoning: ${results.reasoning}`
+    navigator.clipboard.writeText(text)
+    alert('Results copied to clipboard!')
+  }
+
   return (
     <div className="min-h-screen bg-gray-50 py-8">
       <div className="max-w-4xl mx-auto px-4">
@@ -72,6 +106,7 @@ function AnalyzePage() {
           <h1 className="text-2xl font-bold text-gray-900 mb-2">Analyze Customer Message</h1>
           <p className="text-gray-600 mb-6">
             Paste a customer support message below to automatically categorize and prioritize.
+            Multi-intent messages are fully supported.
           </p>
 
           {/* Input Section */}
@@ -94,6 +129,7 @@ function AnalyzePage() {
           {/* Action Buttons */}
           <div className="flex space-x-3">
             <button
+              id="analyze-button"
               onClick={handleAnalyze}
               disabled={isLoading}
               className={`flex-1 py-3 rounded-lg font-semibold ${
@@ -115,6 +151,7 @@ function AnalyzePage() {
               )}
             </button>
             <button
+              id="clear-button"
               onClick={handleClear}
               disabled={isLoading}
               className="px-6 py-3 border border-gray-300 rounded-lg font-semibold text-gray-700 hover:bg-gray-50"
@@ -128,19 +165,29 @@ function AnalyzePage() {
         {results && (
           <div className="bg-white rounded-lg shadow-md p-6">
             <h2 className="text-xl font-bold text-gray-900 mb-4">Analysis Results</h2>
-            
-            <div className="space-y-4">
+
+            <div className="space-y-5">
+              {/* Categories — primary + secondary */}
               <div>
-                <div className="text-sm font-semibold text-gray-600 mb-1">Category</div>
-                <div className="inline-block bg-blue-100 text-blue-800 px-4 py-2 rounded-lg font-semibold">
-                  {results.category}
+                <div className="text-sm font-semibold text-gray-600 mb-2">Classification</div>
+                <div className="flex flex-wrap gap-2 items-center">
+                  <CategoryBadge category={results.primary_category} isPrimary={true} />
+                  {results.secondary_categories?.map((cat) => (
+                    <CategoryBadge key={cat} category={cat} isPrimary={false} />
+                  ))}
+                  {(!results.secondary_categories || results.secondary_categories.length === 0) && (
+                    <span className="text-xs text-gray-400 italic">Single intent detected</span>
+                  )}
                 </div>
               </div>
 
+              {/* Urgency */}
               <div>
-                <div className="text-sm font-semibold text-gray-600 mb-1">Urgency Level</div>
+                <div className="text-sm font-semibold text-gray-600 mb-1">Urgency Level
+                  <span className="text-xs font-normal text-gray-400 ml-2">(based on primary category)</span>
+                </div>
                 <div className={`inline-block px-4 py-2 rounded-lg font-semibold ${
-                  results.urgency === 'High' ? 'bg-red-200 text-red-900' :
+                  results.urgency === 'High'   ? 'bg-red-200 text-red-900' :
                   results.urgency === 'Medium' ? 'bg-yellow-200 text-yellow-900' :
                   'bg-green-200 text-green-900'
                 }`}>
@@ -148,13 +195,19 @@ function AnalyzePage() {
                 </div>
               </div>
 
+              {/* Recommended Action */}
               <div>
                 <div className="text-sm font-semibold text-gray-600 mb-1">Recommended Action</div>
                 <div className="bg-purple-50 border border-purple-200 rounded-lg p-4">
-                  <p className="text-gray-800">{results.recommendedAction}</p>
+                  {results.recommendedAction.split('\n\n').map((line, i) => (
+                    <p key={i} className={`text-gray-800 ${i > 0 ? 'mt-3 pt-3 border-t border-purple-100' : ''}`}>
+                      {line}
+                    </p>
+                  ))}
                 </div>
               </div>
 
+              {/* AI Reasoning */}
               <div>
                 <div className="text-sm font-semibold text-gray-600 mb-1">AI Reasoning</div>
                 <div className="bg-gray-50 border border-gray-200 rounded-lg p-4">
@@ -169,11 +222,8 @@ function AnalyzePage() {
 
             <div className="mt-6 pt-4 border-t border-gray-200">
               <button
-                onClick={() => {
-                  const text = `Category: ${results.category}\nUrgency: ${results.urgency}\nRecommendation: ${results.recommendedAction}\n\nReasoning: ${results.reasoning}`
-                  navigator.clipboard.writeText(text)
-                  alert('Results copied to clipboard!')
-                }}
+                id="copy-results-button"
+                onClick={handleCopyResults}
                 className="bg-gray-100 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-200 font-semibold"
               >
                 📋 Copy Results
