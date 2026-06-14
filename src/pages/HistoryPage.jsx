@@ -1,6 +1,36 @@
 import { useState, useEffect } from 'react'
 import ReactMarkdown from 'react-markdown'
 
+// Backward-compat helper: normalize a history item to the multi-tag schema
+function normalizeItem(item) {
+  return {
+    ...item,
+    primary_category: item.primary_category || item.category || 'Unknown',
+    secondary_categories: Array.isArray(item.secondary_categories) ? item.secondary_categories : [],
+  }
+}
+
+// Category badge color map
+const categoryColors = {
+  "Billing Issue":     "bg-amber-100 text-amber-800",
+  "Technical Problem": "bg-red-100 text-red-800",
+  "Feature Request":   "bg-purple-100 text-purple-800",
+  "General Inquiry":   "bg-blue-100 text-blue-800",
+  "Spam":              "bg-slate-100 text-slate-500",
+  "Unknown":           "bg-gray-100 text-gray-600",
+}
+
+function CategoryBadge({ category, isPrimary = false }) {
+  const colors = categoryColors[category] || categoryColors["Unknown"]
+  return (
+    <span className={`inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-full font-semibold ${colors}`}>
+      {isPrimary && <span className="opacity-50 text-[10px] font-bold uppercase tracking-wide">Primary</span>}
+      {!isPrimary && <span className="opacity-40">+</span>}
+      {category}
+    </span>
+  )
+}
+
 function HistoryPage() {
   const [history, setHistory] = useState([])
   const [filter, setFilter] = useState('all')
@@ -12,7 +42,8 @@ function HistoryPage() {
 
   const loadHistory = () => {
     const savedHistory = JSON.parse(localStorage.getItem('triageHistory') || '[]')
-    setHistory(savedHistory)
+    // Normalize all items to multi-tag schema on load
+    setHistory(savedHistory.map(normalizeItem))
   }
 
   const clearHistory = () => {
@@ -22,15 +53,30 @@ function HistoryPage() {
     }
   }
 
-  const sortedHistory = [...history].sort((a, b) => 
+  const sortedHistory = [...history].sort((a, b) =>
     a.message.localeCompare(b.message)
   )
-  
-  const filteredHistory = filter === 'all' 
-    ? sortedHistory 
-    : sortedHistory.filter(item => item.category === filter)
 
-  const categories = [...new Set(history.map(item => item.category))]
+  // Filter check: show item if it matches active filter in either primary OR secondary
+  const filteredHistory = filter === 'all'
+    ? sortedHistory
+    : sortedHistory.filter(item =>
+        item.primary_category === filter ||
+        item.secondary_categories.includes(filter)
+      )
+
+  // Collect unique categories across all items (both primary and secondary)
+  const allCategories = [
+    ...new Set(
+      history.flatMap(item => [item.primary_category, ...item.secondary_categories])
+    )
+  ].filter(Boolean)
+
+  // Count items matching each category (primary OR secondary)
+  const categoryCount = (cat) =>
+    history.filter(item =>
+      item.primary_category === cat || item.secondary_categories.includes(cat)
+    ).length
 
   return (
     <div className="min-h-screen bg-gray-50 py-8">
@@ -43,6 +89,7 @@ function HistoryPage() {
             </div>
             {history.length > 0 && (
               <button
+                id="clear-history-button"
                 onClick={clearHistory}
                 className="bg-red-500 text-white px-4 py-2 rounded-lg hover:bg-red-600 font-semibold"
               >
@@ -55,6 +102,7 @@ function HistoryPage() {
           {history.length > 0 && (
             <div className="flex flex-wrap gap-2 mb-6">
               <button
+                id="filter-all"
                 onClick={() => setFilter('all')}
                 className={`px-4 py-2 rounded-lg font-semibold ${
                   filter === 'all'
@@ -64,9 +112,10 @@ function HistoryPage() {
               >
                 All ({history.length})
               </button>
-              {categories.map(category => (
+              {allCategories.map(category => (
                 <button
                   key={category}
+                  id={`filter-${category.toLowerCase().replace(/\s+/g, '-')}`}
                   onClick={() => setFilter(category)}
                   className={`px-4 py-2 rounded-lg font-semibold ${
                     filter === category
@@ -74,7 +123,7 @@ function HistoryPage() {
                       : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
                   }`}
                 >
-                  {category} ({history.filter(h => h.category === category).length})
+                  {category} ({categoryCount(category)})
                 </button>
               ))}
             </div>
@@ -114,14 +163,16 @@ function HistoryPage() {
                       {new Date(item.timestamp).toLocaleString()}
                     </div>
                     <div className="text-gray-800 font-medium mb-2">
-                      "{item.message.substring(0, 100)}{item.message.length > 100 ? '...' : ''}"
+                      &quot;{item.message.substring(0, 100)}{item.message.length > 100 ? '...' : ''}&quot;
                     </div>
-                    <div className="flex items-center space-x-2">
-                      <span className="text-xs bg-blue-100 text-blue-800 px-3 py-1 rounded-full font-semibold">
-                        {item.category}
-                      </span>
+                    {/* Category badges: primary + secondary */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CategoryBadge category={item.primary_category} isPrimary={true} />
+                      {item.secondary_categories.map(cat => (
+                        <CategoryBadge key={cat} category={cat} isPrimary={false} />
+                      ))}
                       <span className={`text-xs px-3 py-1 rounded-full font-semibold ${
-                        item.urgency === 'High' ? 'bg-red-200 text-red-900' :
+                        item.urgency === 'High'   ? 'bg-red-200 text-red-900' :
                         item.urgency === 'Medium' ? 'bg-yellow-200 text-yellow-900' :
                         'bg-green-200 text-green-900'
                       }`}>
@@ -146,7 +197,7 @@ function HistoryPage() {
                     </div>
                     <div>
                       <div className="text-xs font-semibold text-gray-600 mb-1">Recommended Action</div>
-                      <div className="text-sm text-gray-800 bg-purple-50 p-3 rounded border border-purple-200">
+                      <div className="text-sm text-gray-800 bg-purple-50 p-3 rounded border border-purple-200 whitespace-pre-line">
                         {item.recommendedAction}
                       </div>
                     </div>
